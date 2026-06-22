@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+Dockerfile
+README.md
+render.yaml
+*.out
+*.test
+.DS_Store
+/updog
+/updog-bin

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UpDog — concurrent uptime monitor</title>
+  <meta name="description" content="Paste a list of URLs and UpDog checks them all at once — status, HTTP code and response time on a live dashboard. A Go concurrency demo built on the standard library.">
+  <meta property="og:title" content="UpDog — concurrent uptime monitor">
+  <meta property="og:description" content="Checks every site at the same time using goroutines. Twenty sites take as long as the slowest one, not the sum.">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Hanken+Grotesk:wght@300..700&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="bg-grain" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="nav">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="26" height="26"><path d="M12 42 L26 26 L36 36 L52 18" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span class="brand-name">Up<span class="accent">Dog</span></span>
+    </a>
+    <a class="nav-back" href="https://furtado.dev.br">furtado.dev.br <span aria-hidden="true">↗</span></a>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <p class="eyebrow">Go · goroutines · channels · context</p>
+      <h1 class="title">Is it up, dog?</h1>
+      <p class="lede">Paste a list of URLs. UpDog pings every one of them <em>at the same time</em> with a pool of goroutines, so checking twenty sites takes as long as the single slowest one — not the sum.</p>
+    </section>
+
+    <section class="panel">
+      <form id="check-form" method="post" action="/check" class="check-form">
+        <label class="field-label" for="urls">URLs to check <span class="hint">one per line · up to {{.MaxURLs}}</span></label>
+        <textarea id="urls" name="urls" rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="example.com&#10;https://github.com&#10;https://this-host-does-not-exist.invalid">{{.URLsText}}</textarea>
+        <div class="actions">
+          <button type="submit" class="btn-check" id="check-btn">
+            <span class="btn-label">Check now</span>
+            <span class="btn-spinner" aria-hidden="true"></span>
+          </button>
+          <p class="form-note" id="form-note">Runs entirely server-side in Go. Works without JavaScript, too.</p>
+        </div>
+      </form>
+    </section>
+
+    <section class="summary" id="summary"{{if not .Results}} hidden{{end}}>
+      {{if .Results}}
+      <div class="stat"><span class="stat-num">{{len .Results}}</span><span class="stat-label">checked</span></div>
+      {{end}}
+    </section>
+
+    <section class="results" id="results" aria-live="polite">
+      {{if .Rejected}}
+      <div class="rejected">
+        <p class="rejected-title">Skipped {{len .Rejected}} line(s):</p>
+        <ul>
+          {{range .Rejected}}<li><code>{{.Line}}</code> — {{.Reason}}</li>{{end}}
+        </ul>
+      </div>
+      {{end}}
+      {{range .Results}}
+      <article class="card {{statusClass .}}">
+        <div class="card-status"><span class="pill {{statusClass .}}">{{if .Up}}UP{{else}}DOWN{{end}}</span></div>
+        <div class="card-main">
+          <p class="card-url" title="{{.URL}}">{{.URL}}</p>
+          {{if .Error}}<p class="card-error">{{.Error}}</p>{{end}}
+        </div>
+        <div class="card-meta">
+          <span class="meta-code">{{if .StatusCode}}{{.StatusCode}}{{else}}—{{end}}</span>
+          <span class="meta-latency">{{.LatencyMS}}<span class="unit">ms</span></span>
+        </div>
+      </article>
+      {{end}}
+    </section>
+
+    <p class="empty" id="empty"{{if .Results}} hidden{{end}}>Your live dashboard will appear here.</p>
+  </main>
+
+  <footer class="foot">
+    <p>Built with Go and the standard library — <code>net/http</code>, goroutines, a counting semaphore and <code>context</code> timeouts. <a href="https://github.com/TiFurt/updog">Source <span aria-hidden="true">↗</span></a></p>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

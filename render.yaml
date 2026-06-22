@@ -1,0 +1,21 @@
+# Render Blueprint — deploy UpDog as a free Docker web service.
+# Push this repo to GitHub, then in Render: New > Blueprint > pick the repo.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: updog
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: UPDOG_TIMEOUT
+        value: 5s
+      - key: UPDOG_MAX_CONCURRENCY
+        value: "50"
+      - key: UPDOG_MAX_URLS
+        value: "50"
+      # Prefills the textarea so the live demo isn't blank on first load.
+      - key: UPDOG_DEFAULT_URLS
+        value: https://furtado.dev.br,https://github.com,https://example.com
+    # PORT is injected by Render automatically — do not set it here.

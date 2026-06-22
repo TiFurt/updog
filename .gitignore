@@ -1,0 +1,16 @@
+# Compiled binaries
+/updog
+/updog-bin
+*.exe
+
+# Test / coverage artifacts
+*.out
+*.test
+coverage.*
+
+# Local environment
+.env
+.env.local
+
+# OS / editor cruft
+.DS_Store
