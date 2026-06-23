@@ -51,6 +51,38 @@ func TestParseURLs(t *testing.T) {
 			wantClean:    []string{"https://a.com", "https://b.com"},
 			wantRejected: 1,
 		},
+		{
+			name:         "rejects http with no host",
+			raw:          "http://",
+			max:          10,
+			wantClean:    nil,
+			wantRejected: 1,
+		},
+		{
+			name:      "keeps IPv6 host with port",
+			raw:       "http://[::1]:8080/",
+			max:       10,
+			wantClean: []string{"http://[::1]:8080/"},
+		},
+		{
+			name:      "case-distinct paths are not deduped",
+			raw:       "https://x.com/A\nhttps://x.com/a",
+			max:       10,
+			wantClean: []string{"https://x.com/A", "https://x.com/a"},
+		},
+		{
+			name:      "preserves port and query string",
+			raw:       "example.com:8443/p?q=1",
+			max:       10,
+			wantClean: []string{"https://example.com:8443/p?q=1"},
+		},
+		{
+			name:         "max zero rejects everything",
+			raw:          "a.com",
+			max:          0,
+			wantClean:    nil,
+			wantRejected: 1,
+		},
 	}
 
 	for _, tt := range tests {

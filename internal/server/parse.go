@@ -47,7 +47,12 @@ func ParseURLs(raw string, max int) (clean []string, rejected []Rejection) {
 			continue
 		}
 
-		key := strings.ToLower(candidate)
+		// Dedup on a normalized key: host and scheme are case-insensitive, but
+		// the path and query are not, so /Page and /page stay distinct.
+		key := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + u.EscapedPath()
+		if u.RawQuery != "" {
+			key += "?" + u.RawQuery
+		}
 		if seen[key] {
 			continue // duplicate; skip without a noisy rejection
 		}

@@ -18,6 +18,7 @@ type Config struct {
 	MaxURLs        int           // maximum URLs accepted from the textarea
 	DefaultURLs    []string      // optional prefill so the live demo isn't blank
 	UserAgent      string        // User-Agent sent with each check
+	AllowPrivate   bool          // allow checks against private/loopback/link-local addresses
 }
 
 // Defaults used when an environment variable is unset or invalid.
@@ -38,7 +39,21 @@ func Load() Config {
 		MaxURLs:        getInt("UPDOG_MAX_URLS", defaultMaxURLs, 1),
 		DefaultURLs:    getList("UPDOG_DEFAULT_URLS"),
 		UserAgent:      getEnv("UPDOG_USER_AGENT", defaultUserAgent),
+		AllowPrivate:   getBool("UPDOG_ALLOW_PRIVATE", false),
 	}
+}
+
+func getBool(key string, def bool) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		slog.Warn("invalid bool, using default", "key", key, "value", v, "default", def)
+		return def
+	}
+	return b
 }
 
 func getEnv(key, def string) string {

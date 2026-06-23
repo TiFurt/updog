@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -37,6 +38,7 @@ type Checker struct {
 	timeout        time.Duration
 	maxConcurrency int
 	userAgent      string
+	allowPrivate   bool             // when false, refuse to dial private/loopback/link-local IPs (SSRF guard)
 	now            func() time.Time // injectable clock for deterministic tests
 }
 
@@ -49,7 +51,12 @@ const (
 	defaultMaxConcurrency = 50
 	defaultUserAgent      = "UpDog/1.0 (+https://up-dog.furtado.dev.br)"
 	maxRedirects          = 5
+	maxDrainBytes         = 32 << 10 // cap the body drain so a hostile target can't stream forever
 )
+
+// errBlockedAddress is returned by the dial Control hook when a check targets a
+// private, loopback or link-local address while allowPrivate is false.
+var errBlockedAddress = errors.New("blocked private, loopback or link-local address")
 
 // New builds a Checker with sensible defaults, then applies opts.
 func New(opts ...Option) *Checker {
@@ -66,7 +73,7 @@ func New(opts ...Option) *Checker {
 		c.maxConcurrency = 1
 	}
 	if c.client == nil {
-		c.client = defaultClient()
+		c.client = defaultClient(c.allowPrivate)
 	}
 	return c
 }
@@ -94,6 +101,13 @@ func WithUserAgent(ua string) Option {
 	}
 }
 
+// WithAllowPrivate, when true, permits checks against private, loopback and
+// link-local addresses. It defaults to false so a public deployment can't be
+// turned into a probe of internal hosts or the cloud metadata endpoint.
+func WithAllowPrivate(allow bool) Option {
+	return func(c *Checker) { c.allowPrivate = allow }
+}
+
 // WithHTTPClient injects a custom HTTP client. Mainly a test seam; production
 // uses the tuned client built by New.
 func WithHTTPClient(client *http.Client) Option {
@@ -109,13 +123,32 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-func defaultClient() *http.Client {
+func defaultClient(allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	if !allowPrivate {
+		// Control runs on the post-DNS resolved address for every dial,
+		// including redirect targets, so it also closes the DNS-rebinding gap a
+		// parse-time hostname check would leave open. This is a demo-grade SSRF
+		// guard, not a substitute for a real network egress policy.
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() ||
+				ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()) {
+				return errBlockedAddress
+			}
+			return nil
+		}
+	}
 	return &http.Client{
 		// No Client.Timeout on purpose: each check uses a context deadline
 		// derived from the caller's context (see CheckOne), so cancellation
 		// composes with server shutdown and client disconnects. Client.Timeout
 		// would not compose that way.
 		Transport: &http.Transport{
+			DialContext:         dialer.DialContext,
 			MaxIdleConns:        100,
 			MaxIdleConnsPerHost: 4,
 			IdleConnTimeout:     90 * time.Second,
@@ -197,10 +230,11 @@ func (c *Checker) CheckOne(ctx context.Context, rawURL string) Result {
 		return res
 	}
 	defer resp.Body.Close()
-	// Drain the body so the keep-alive connection returns to the pool. We use
-	// GET (not HEAD) because HEAD is handled inconsistently across servers and
-	// gives false negatives; draining keeps the connection reusable.
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// Drain (a bounded prefix of) the body so the keep-alive connection returns
+	// to the pool. We use GET (not HEAD) because HEAD is handled inconsistently
+	// across servers; the cap stops a hostile target from streaming forever,
+	// since we only care about the status code, not the body.
+	_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
 
 	res.StatusCode = resp.StatusCode
 	res.Up = resp.StatusCode < 500
@@ -225,6 +259,8 @@ func (c *Checker) canceledResult(rawURL string, err error) Result {
 // classifyError turns a transport error into a short, human-readable message.
 func (c *Checker) classifyError(err error) string {
 	switch {
+	case errors.Is(err, errBlockedAddress):
+		return "blocked private address"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout after " + c.timeout.String()
 	case errors.Is(err, context.Canceled):

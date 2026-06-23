@@ -31,7 +31,7 @@ func newTestHandler(t *testing.T) http.Handler {
 	staticFS := fstest.MapFS{
 		"style.css": &fstest.MapFile{Data: []byte("body{color:red}")},
 	}
-	chk := checker.New(checker.WithTimeout(2 * time.Second))
+	chk := checker.New(checker.WithTimeout(2*time.Second), checker.WithAllowPrivate(true))
 	srv, err := New(chk, tmplFS, staticFS, 50, nil, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -222,5 +222,64 @@ func TestAPICheckCancellation(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if elapsed := time.Since(start); elapsed > 1*time.Second {
 		t.Errorf("handler took %v after cancellation; expected a prompt return", elapsed)
+	}
+}
+
+func TestAPICheckBadJSON(t *testing.T) {
+	h := newTestHandler(t)
+	req := httptest.NewRequest("POST", "/api/check", strings.NewReader("{not json"))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != 400 {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid JSON body") {
+		t.Errorf("body = %q, want 'invalid JSON body'", rec.Body.String())
+	}
+}
+
+func TestEmptyInputs(t *testing.T) {
+	h := newTestHandler(t)
+
+	// Form POST with no URLs renders without panicking and with no rows.
+	form := httptest.NewRequest("POST", "/check", strings.NewReader("urls="))
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, form)
+	if rec.Code != 200 {
+		t.Errorf("form status = %d, want 200", rec.Code)
+	}
+
+	// JSON POST with an empty list returns 200 and an empty (non-null) array.
+	j := httptest.NewRequest("POST", "/api/check", strings.NewReader(`{"urls":[]}`))
+	j.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, j)
+	if rec2.Code != 200 {
+		t.Fatalf("json status = %d, want 200", rec2.Code)
+	}
+	if !strings.Contains(rec2.Body.String(), `"results":[]`) {
+		t.Errorf("body = %q, want an empty results array", rec2.Body.String())
+	}
+}
+
+func TestRejectedSurfaced(t *testing.T) {
+	h := newTestHandler(t)
+	req := httptest.NewRequest("POST", "/api/check", strings.NewReader(`{"urls":["ftp://files.example.com"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Rejected) != 1 {
+		t.Errorf("rejected = %v, want 1 entry", resp.Rejected)
 	}
 }

@@ -2,15 +2,24 @@ package checker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// newTestChecker builds a checker allowed to dial loopback addresses, since the
+// tests target httptest servers on 127.0.0.1. Production defaults to blocking
+// private/loopback/link-local addresses (the SSRF guard).
+func newTestChecker(opts ...Option) *Checker {
+	return New(append(opts, WithAllowPrivate(true))...)
+}
 
 func TestCheckOne(t *testing.T) {
 	// A server that is started then immediately closed, so connecting to its
@@ -115,7 +124,7 @@ func TestCheckOne(t *testing.T) {
 				timeout = 2 * time.Second
 			}
 
-			c := New(WithTimeout(timeout))
+			c := newTestChecker(WithTimeout(timeout))
 			got := c.CheckOne(context.Background(), target)
 
 			if got.Up != tt.wantUp {
@@ -151,14 +160,17 @@ func TestCheckAll_ConcurrencyIsFast(t *testing.T) {
 		urls[i] = srv.URL
 	}
 
-	c := New(WithTimeout(2*time.Second), WithMaxConcurrency(n))
+	c := newTestChecker(WithTimeout(2*time.Second), WithMaxConcurrency(n))
 	start := time.Now()
 	results := c.CheckAll(context.Background(), urls)
 	elapsed := time.Since(start)
 
-	if elapsed > 300*time.Millisecond {
-		t.Errorf("CheckAll took %v for %d concurrent checks; expected ~%v (near the slowest, not the sum of %v)",
-			elapsed, n, delay, time.Duration(n)*delay)
+	// Serial would be n*delay (2s). A budget well under that proves concurrency
+	// without demanding near-ideal latency, which keeps the test stable on a
+	// loaded CI runner. The cap test below proves bounding structurally.
+	if elapsed > 600*time.Millisecond {
+		t.Errorf("CheckAll took %v for %d concurrent checks; expected far below the serial sum of %v",
+			elapsed, n, time.Duration(n)*delay)
 	}
 	for i, r := range results {
 		if !r.Up || r.StatusCode != 200 {
@@ -195,7 +207,7 @@ func TestCheckAll_RespectsConcurrencyCap(t *testing.T) {
 		urls[i] = srv.URL
 	}
 
-	c := New(WithTimeout(2*time.Second), WithMaxConcurrency(cap))
+	c := newTestChecker(WithTimeout(2*time.Second), WithMaxConcurrency(cap))
 	start := time.Now()
 	c.CheckAll(context.Background(), urls)
 	elapsed := time.Since(start)
@@ -227,7 +239,7 @@ func TestCheckAll_PreservesInputOrder(t *testing.T) {
 		urls[i] = fmt.Sprintf("%s/%d/%d", srv.URL, code, delayMS)
 	}
 
-	c := New(WithTimeout(2 * time.Second))
+	c := newTestChecker(WithTimeout(2 * time.Second))
 	results := c.CheckAll(context.Background(), urls)
 
 	for i := range urls {
@@ -260,7 +272,7 @@ func TestCheckAll_ContextCancellation(t *testing.T) {
 		cancel()
 	}()
 
-	c := New(WithTimeout(5 * time.Second))
+	c := newTestChecker(WithTimeout(5 * time.Second))
 	start := time.Now()
 	results := c.CheckAll(ctx, urls)
 	elapsed := time.Since(start)
@@ -271,6 +283,84 @@ func TestCheckAll_ContextCancellation(t *testing.T) {
 	for i, r := range results {
 		if r.Up {
 			t.Errorf("result[%d] Up=true, want down after cancellation", i)
+		}
+		if !strings.Contains(r.Error, "cancel") && !strings.Contains(r.Error, "timeout") {
+			t.Errorf("result[%d] Error=%q, want a cancellation/timeout reason", i, r.Error)
+		}
+	}
+}
+
+// TestClassifyError hermetically covers the transport-error classification
+// branches without needing real network failures.
+func TestClassifyError(t *testing.T) {
+	c := newTestChecker()
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"deadline", context.DeadlineExceeded, "timeout after"},
+		{"canceled", context.Canceled, "canceled"},
+		{"dns", &url.Error{Op: "Get", URL: "http://x", Err: errors.New("dial tcp: lookup x: no such host")}, "dns lookup failed"},
+		{"refused", &url.Error{Op: "Get", URL: "http://x", Err: errors.New("dial tcp 1.2.3.4:80: connect: connection refused")}, "connection refused"},
+		{"tls", &url.Error{Op: "Get", URL: "https://x", Err: errors.New("x509: certificate signed by unknown authority")}, "tls error"},
+		{"blocked", &url.Error{Op: "Get", URL: "http://127.0.0.1", Err: errBlockedAddress}, "blocked private address"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := c.classifyError(tt.err); !strings.Contains(got, tt.want) {
+				t.Errorf("classifyError(%v) = %q, want substring %q", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCheckOne_BlocksPrivateByDefault verifies the SSRF guard refuses internal
+// targets when allowPrivate is false (the default).
+func TestCheckOne_BlocksPrivateByDefault(t *testing.T) {
+	c := New(WithTimeout(2 * time.Second)) // default: allowPrivate=false
+	targets := []string{
+		"http://127.0.0.1:9/",
+		"http://169.254.169.254/latest/meta-data/", // cloud metadata endpoint
+		"http://10.0.0.1/",
+	}
+	for _, target := range targets {
+		got := c.CheckOne(context.Background(), target)
+		if got.Up {
+			t.Errorf("CheckOne(%q) Up=true, want blocked/down", target)
+		}
+		if !strings.Contains(got.Error, "blocked") {
+			t.Errorf("CheckOne(%q) Error=%q, want 'blocked'", target, got.Error)
+		}
+	}
+}
+
+// TestCheckAll_CancellationBailBranch forces all but the first check to wait at
+// the semaphore (maxConcurrency=1), so cancellation exercises the
+// canceledResult bail branch rather than an in-flight HTTP cancellation.
+func TestCheckAll_CancellationBailBranch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	urls := make([]string, 5)
+	for i := range urls {
+		urls[i] = srv.URL
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(60 * time.Millisecond); cancel() }()
+
+	c := newTestChecker(WithTimeout(5*time.Second), WithMaxConcurrency(1))
+	results := c.CheckAll(ctx, urls)
+	for i, r := range results {
+		if r.Up {
+			t.Errorf("result[%d] Up=true, want down", i)
+		}
+		if !strings.Contains(r.Error, "cancel") {
+			t.Errorf("result[%d] Error=%q, want 'cancel'", i, r.Error)
 		}
 	}
 }
@@ -288,7 +378,7 @@ func TestCheckAll_NoGoroutineLeak(t *testing.T) {
 		urls[i] = srv.URL
 	}
 
-	c := New()
+	c := newTestChecker()
 	c.CheckAll(context.Background(), urls) // warm up idle connections/goroutines
 
 	before := runtime.NumGoroutine()

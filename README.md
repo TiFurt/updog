@@ -105,12 +105,19 @@ func (c *Checker) CheckAll(ctx context.Context, urls []string) []Result {
    XSS-safe by construction.
 7. **Graceful shutdown on SIGTERM** (what Render sends on redeploy), with
    `WriteTimeout > check timeout` so a slow batch isn't cut off mid-flight.
-8. **`distroless/static:nonroot`, `CGO_ENABLED=0`** — a static binary that still
-   ships CA certificates (so HTTPS checks work) and runs as a non-root user.
+8. **`distroless/static-debian12:nonroot`, `CGO_ENABLED=0`** — a static binary
+   that still ships CA certificates (so HTTPS checks work) and runs as a
+   non-root user.
+9. **Security hardening** — because the service fetches user-supplied URLs, a
+   dial `Control` hook refuses private/loopback/link-local targets (an SSRF
+   guard that covers the cloud metadata endpoint and runs post-DNS, so it also
+   closes the rebinding gap); the body drain is capped; and every response
+   carries a strict Content-Security-Policy plus the usual security headers.
+   Set `UPDOG_ALLOW_PRIVATE=true` to check internal hosts locally.
 
 The tests in `internal/checker/checker_test.go` *prove* the headline property:
-20 checks against a server that sleeps 100 ms each complete in well under 300 ms,
-not 2 seconds.
+20 checks against a server that sleeps 100 ms each complete far below the
+2-second serial sum.
 
 ---
 
@@ -126,6 +133,7 @@ All optional — UpDog runs with zero config.
 | `UPDOG_MAX_URLS` | `50` | Max URLs accepted from the textarea (abuse guard). |
 | `UPDOG_DEFAULT_URLS` | — | Comma/newline list to prefill the textarea. |
 | `UPDOG_USER_AGENT` | `UpDog/1.0 (+…)` | User-Agent sent with each check. |
+| `UPDOG_ALLOW_PRIVATE` | `false` | Allow checks against private/loopback/link-local hosts. Off by default (SSRF guard); set `true` to monitor internal hosts. |
 
 ---
 
@@ -159,7 +167,7 @@ docker run --rm -p 8080:8080 -e PORT=8080 updog
 ```
 
 The image is a multi-stage build: a static binary copied into
-`gcr.io/distroless/static:nonroot`.
+`gcr.io/distroless/static-debian12:nonroot`.
 
 ---
 

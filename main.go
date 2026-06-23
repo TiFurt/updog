@@ -31,6 +31,7 @@ func main() {
 		checker.WithTimeout(cfg.Timeout),
 		checker.WithMaxConcurrency(cfg.MaxConcurrency),
 		checker.WithUserAgent(cfg.UserAgent),
+		checker.WithAllowPrivate(cfg.AllowPrivate),
 	)
 
 	srv, err := server.New(chk, web.Templates(), web.Static(), cfg.MaxURLs, cfg.DefaultURLs, log)

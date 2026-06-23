@@ -82,7 +82,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/check", s.handleAPICheck)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.Handle("GET /static/", s.static)
-	return s.recoverer(s.logger(mux))
+	return s.recoverer(s.securityHeaders(s.logger(mux)))
+}
+
+// securityHeaders adds defensive headers to every response. The CSP allows the
+// Google Fonts CDN the dashboard uses and inline style attributes (the latency
+// bars), but otherwise locks the page down to same-origin assets.
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; " +
+		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+		"font-src 'self' https://fonts.gstatic.com; " +
+		"img-src 'self' data:; script-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", csp)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleIndex renders the dashboard. The "GET /" pattern is a catch-all, so we
