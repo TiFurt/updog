@@ -81,7 +81,7 @@ func (c *Checker) CheckAll(ctx context.Context, urls []string) []Result {
 }
 ```
 
-### Design decisions (the interview cheat sheet)
+### Design decisions
 
 1. **Counting semaphore, not a worker pool.** The product's defining property is
    *latency = max(checks)*, not throughput. A small worker pool would serialize
